@@ -131,10 +131,11 @@ export default function Auth() {
         });
         navigate('/');
       }
-    } catch (error: any) {
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Please check your credentials and try again.";
       toast({
         title: isSignUp ? "Signup failed" : "Login failed",
-        description: error.message || "Please check your credentials and try again.",
+        description: message,
         variant: "destructive",
       });
     } finally {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -46,6 +46,31 @@ export const RoomMembers = ({ roomId, currentUserId, userRole }: RoomMembersProp
   const [memberToRemove, setMemberToRemove] = useState<string | null>(null);
   const { toast } = useToast();
 
+  const loadMembers = useCallback(async () => {
+    if (!roomId) return;
+
+    const { data, error } = await supabase
+      .from("room_members")
+      .select("*, profiles!room_members_user_id_fkey(email, avatar_url)")
+      .eq("room_id", roomId)
+      .order("joined_at", { ascending: true })
+      .returns<Member[]>();
+
+    if (error) {
+      console.error("Error loading members:", error);
+    } else if (data) {
+      setMembers(
+        data.map((member) => ({
+          ...member,
+          profiles: {
+            email: member.profiles.email,
+            avatar_url: member.profiles.avatar_url,
+          },
+        }))
+      );
+    }
+  }, [roomId]);
+
   useEffect(() => {
     loadMembers();
 
@@ -68,21 +93,7 @@ export const RoomMembers = ({ roomId, currentUserId, userRole }: RoomMembersProp
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [roomId]);
-
-  const loadMembers = async () => {
-    const { data, error } = await supabase
-      .from("room_members")
-      .select("*, profiles!room_members_user_id_fkey(email, avatar_url)")
-      .eq("room_id", roomId)
-      .order("joined_at", { ascending: true });
-
-    if (error) {
-      console.error("Error loading members:", error);
-    } else if (data) {
-      setMembers(data as any);
-    }
-  };
+  }, [roomId, loadMembers]);
 
   const updateMemberRole = async (memberId: string, newRole: string) => {
     const { error } = await supabase

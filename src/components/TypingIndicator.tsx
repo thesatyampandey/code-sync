@@ -1,5 +1,3 @@
-import { useEffect, useState } from "react";
-
 interface TypingIndicatorProps {
   typingUsers: string[];
 }
@@ -19,70 +17,4 @@ export const TypingIndicator = ({ typingUsers }: TypingIndicatorProps) => {
       {message}
     </div>
   );
-};
-
-export const useTypingIndicator = (
-  roomId: string,
-  channel: any,
-  currentUserEmail: string
-) => {
-  const [typingUsers, setTypingUsers] = useState<string[]>([]);
-  const [isTyping, setIsTyping] = useState(false);
-  const [typingTimeout, setTypingTimeout] = useState<NodeJS.Timeout | null>(null);
-
-  useEffect(() => {
-    if (!channel) return;
-
-    const typingChannel = channel
-      .on("broadcast", { event: "typing" }, ({ payload }: any) => {
-        if (payload.email !== currentUserEmail) {
-          setTypingUsers((prev) => {
-            if (!prev.includes(payload.email)) {
-              return [...prev, payload.email];
-            }
-            return prev;
-          });
-
-          // Remove user after 3 seconds
-          setTimeout(() => {
-            setTypingUsers((prev) => prev.filter((u) => u !== payload.email));
-          }, 3000);
-        }
-      })
-      .on("broadcast", { event: "stop-typing" }, ({ payload }: any) => {
-        setTypingUsers((prev) => prev.filter((u) => u !== payload.email));
-      });
-
-    return () => {
-      if (typingTimeout) clearTimeout(typingTimeout);
-    };
-  }, [channel, currentUserEmail]);
-
-  const handleTyping = () => {
-    if (!channel || !currentUserEmail) return;
-
-    if (!isTyping) {
-      setIsTyping(true);
-      channel.send({
-        type: "broadcast",
-        event: "typing",
-        payload: { email: currentUserEmail },
-      });
-    }
-
-    if (typingTimeout) clearTimeout(typingTimeout);
-
-    const timeout = setTimeout(() => {
-      setIsTyping(false);
-      channel.send({
-        type: "broadcast",
-        event: "stop-typing",
-        payload: { email: currentUserEmail },
-      });
-    }, 2000);
-
-    setTypingTimeout(timeout);
-  };
-
-  return { typingUsers, handleTyping };
 };

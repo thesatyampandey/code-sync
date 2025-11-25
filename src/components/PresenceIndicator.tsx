@@ -38,15 +38,17 @@ export const PresenceIndicator = ({ roomId }: PresenceIndicatorProps) => {
 
       channel
         .on("presence", { event: "sync" }, () => {
-          const state = channel!.presenceState();
+          const state = channel!.presenceState<UserPresence>();
           const users: UserPresence[] = [];
-          Object.values(state).forEach((presences: any) => {
-            presences.forEach((presence: any) => {
+
+          Object.values(state).forEach((presences) => {
+            presences.forEach((presence) => {
               if (presence.user_id) {
-                users.push(presence as UserPresence);
+                users.push(presence);
               }
             });
           });
+
           setPresence(users);
         })
         .on("presence", { event: "join" }, ({ newPresences }) => {

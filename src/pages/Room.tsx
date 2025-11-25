@@ -1,5 +1,5 @@
 import { useParams, useNavigate, Link } from "react-router-dom";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useCallback } from "react";
 import Editor from "@monaco-editor/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,10 +10,12 @@ import { Code2, MessageSquare, Users, FileCode, Plus, X, Send, Home, LogOut, Pla
 import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
 import { User as SupabaseUser } from "@supabase/supabase-js";
+import type { RealtimeChannel } from "@supabase/supabase-js";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import QRCode from "react-qr-code";
 import { PresenceIndicator } from "@/components/PresenceIndicator";
-import { TypingIndicator, useTypingIndicator } from "@/components/TypingIndicator";
+import { TypingIndicator } from "@/components/TypingIndicator";
+import { useTypingIndicator } from "@/hooks/useTypingIndicator";
 import { RoomMembers } from "@/components/RoomMembers";
 import { Badge } from "@/components/ui/badge";
 import { Crown, Edit3, Eye } from "lucide-react";
@@ -44,12 +46,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import type { editor as MonacoEditor } from "monaco-editor";
+import type { Tables } from "@/integrations/supabase/types";
 
 interface File {
   id: string;
   name: string;
   content: string;
   language: string;
+}
+
+interface CursorPresence {
+  user_id: string;
+  email: string;
+  line: number;
+  column: number;
 }
 
 const LANGUAGE_OPTIONS = [
@@ -66,7 +77,9 @@ const LANGUAGE_OPTIONS = [
   { value: "css", label: "CSS", ext: ".css", executable: false },
   { value: "json", label: "JSON", ext: ".json", executable: false },
   { value: "markdown", label: "Markdown", ext: ".md", executable: false },
-];
+] as const;
+
+const ROOM_BASE_URL = "https://codesync-akash-mishra.vercel.app";
 
 interface Message {
   id: string;
@@ -92,12 +105,11 @@ const Room = () => {
   const [output, setOutput] = useState<string>("");
   const [showOutput, setShowOutput] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
-  const [messagesChannel, setMessagesChannel] = useState<any>(null);
-  const [editorChannel, setEditorChannel] = useState<any>(null);
-  const [editorInstance, setEditorInstance] = useState<any>(null);
+  const [messagesChannel, setMessagesChannel] = useState<RealtimeChannel | null>(null);
+  const [editorChannel, setEditorChannel] = useState<RealtimeChannel | null>(null);
+  const [editorInstance, setEditorInstance] = useState<MonacoEditor.IStandaloneCodeEditor | null>(null);
   const [cursorPositions, setCursorPositions] = useState<Record<string, { line: number; column: number; email: string }>>({});
   const { typingUsers, handleTyping } = useTypingIndicator(
-    roomId || "",
     messagesChannel,
     user?.email || ""
   );
@@ -119,6 +131,97 @@ const Room = () => {
     lineNumbers: true,
     wordWrap: false,
   });
+  const roomShareUrl = roomId ? `${ROOM_BASE_URL}/room/${roomId}` : ROOM_BASE_URL;
+
+  const loadMessages = useCallback(async () => {
+    if (!roomId) return;
+
+    const { data: msgs, error } = await supabase
+      .from('messages')
+      .select('*')
+      .eq('room_id', roomId)
+      .order('created_at', { ascending: true })
+      .returns<Tables<'messages'>[]>();
+
+    if (error) {
+      console.error('Error loading messages:', error);
+      return;
+    }
+
+    const senderIds = Array.from(new Set((msgs || []).map((m) => m.sender_id)));
+    let profilesMap: Record<string, string> = {};
+    if (senderIds.length) {
+      const { data: profs } = await supabase
+        .from('profiles')
+        .select('id, email')
+        .in('id', senderIds)
+        .returns<Array<Pick<Tables<'profiles'>, 'id' | 'email'>>>();
+      profilesMap = (profs || []).reduce<Record<string, string>>((acc, profile) => {
+        acc[profile.id] = profile.email;
+        return acc;
+      }, {});
+    }
+
+    setMessages(
+      (msgs || []).map((msg) => ({
+        id: msg.id,
+        user: profilesMap[msg.sender_id] || 'Unknown',
+        text: msg.text,
+        timestamp: new Date(msg.created_at),
+        reactions: (msg.reactions as Record<string, number> | null) || {},
+      }))
+    );
+  }, [roomId]);
+
+  const loadFiles = useCallback(async () => {
+    if (!roomId) return;
+
+    const { data, error } = await supabase
+      .from('files')
+      .select('*')
+      .eq('room_id', roomId)
+      .order('created_at', { ascending: true })
+      .returns<Tables<'files'>[]>();
+
+    if (error) {
+      console.error('Error loading files:', error);
+      return;
+    }
+
+    if (data && data.length > 0) {
+      setFiles(data.map(f => ({
+        id: f.id,
+        name: f.name,
+        content: f.content,
+        language: f.language
+      })));
+      setActiveFileId(data[0].id);
+    } else {
+      // Create initial file if none exist
+      const initialFile = {
+        room_id: roomId,
+        name: "index.tsx",
+        content: "// Welcome to CodeSync!\n// Start coding together...\n\nfunction App() {\n  return (\n    <div>\n      <h1>Hello World</h1>\n    </div>\n  );\n}\n\nexport default App;",
+        language: "typescript"
+      };
+
+      const { data: newFile, error: insertError } = await supabase
+        .from('files')
+        .insert(initialFile)
+        .select()
+        .single();
+
+      if (!insertError && newFile) {
+        setFiles([{
+          id: newFile.id,
+          name: newFile.name,
+          content: newFile.content,
+          language: newFile.language
+        }]);
+        setActiveFileId(newFile.id);
+      }
+    }
+  }, [roomId]);
 
   // Load editor settings
   useEffect(() => {
@@ -207,7 +310,7 @@ const Room = () => {
     });
 
     // Setup realtime subscriptions
-    const filesChannel = supabase
+    const filesRealtimeChannel = supabase
       .channel(`files-${roomId}`)
       .on(
         'postgres_changes',
@@ -224,7 +327,7 @@ const Room = () => {
       )
       .subscribe();
 
-    const messagesChannel = supabase
+    const messagesRealtimeChannel = supabase
       .channel(`messages-${roomId}`)
       .on(
         'postgres_changes',
@@ -259,19 +362,19 @@ const Room = () => {
       )
       .subscribe();
 
-    setMessagesChannel(messagesChannel);
+    setMessagesChannel(messagesRealtimeChannel);
 
     // Setup cursor tracking channel
-    const cursorChannel = supabase
+    const cursorRealtimeChannel = supabase
       .channel(`room-cursors-${roomId}`)
       .on('presence', { event: 'sync' }, () => {
-        const state = cursorChannel.presenceState();
+        const state = cursorRealtimeChannel.presenceState<CursorPresence>();
         const positions: Record<string, { line: number; column: number; email: string }> = {};
         
         Object.keys(state).forEach(key => {
           const presences = state[key];
           if (presences.length > 0) {
-            const presence = presences[0] as any;
+            const presence = presences[0];
             if (presence.user_id !== user.id) {
               positions[presence.user_id] = {
                 line: presence.line,
@@ -286,7 +389,7 @@ const Room = () => {
       })
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
-          await cursorChannel.track({
+          await cursorRealtimeChannel.track({
             user_id: user.id,
             email: user.email,
             line: 1,
@@ -295,97 +398,14 @@ const Room = () => {
         }
       });
 
-    setEditorChannel(cursorChannel);
+    setEditorChannel(cursorRealtimeChannel);
 
     return () => {
-      supabase.removeChannel(filesChannel);
-      supabase.removeChannel(messagesChannel);
-      supabase.removeChannel(cursorChannel);
+      supabase.removeChannel(filesRealtimeChannel);
+      supabase.removeChannel(messagesRealtimeChannel);
+      supabase.removeChannel(cursorRealtimeChannel);
     };
-  }, [roomId, user, loading, toast]);
-
-  const loadMessages = async () => {
-    const { data: msgs, error } = await supabase
-      .from('messages')
-      .select('*')
-      .eq('room_id', roomId)
-      .order('created_at', { ascending: true });
-
-    if (error) {
-      console.error('Error loading messages:', error);
-      return;
-    }
-
-    const senderIds = Array.from(new Set((msgs || []).map((m: any) => m.sender_id)));
-    let profilesMap: Record<string, string> = {};
-    if (senderIds.length) {
-      const { data: profs } = await supabase
-        .from('profiles')
-        .select('id, email')
-        .in('id', senderIds);
-      profilesMap = (profs || []).reduce((acc: any, p: any) => {
-        acc[p.id] = p.email;
-        return acc;
-      }, {} as Record<string, string>);
-    }
-
-    setMessages(
-      (msgs || []).map((msg: any) => ({
-        id: msg.id,
-        user: profilesMap[msg.sender_id] || 'Unknown',
-        text: msg.text,
-        timestamp: new Date(msg.created_at),
-        reactions: msg.reactions || {},
-      }))
-    );
-  };
-
-  const loadFiles = async () => {
-    const { data, error } = await supabase
-      .from('files')
-      .select('*')
-      .eq('room_id', roomId)
-      .order('created_at', { ascending: true });
-
-    if (error) {
-      console.error('Error loading files:', error);
-      return;
-    }
-
-    if (data && data.length > 0) {
-      setFiles(data.map(f => ({
-        id: f.id,
-        name: f.name,
-        content: f.content,
-        language: f.language
-      })));
-      setActiveFileId(data[0].id);
-    } else {
-      // Create initial file if none exist
-      const initialFile = {
-        room_id: roomId,
-        name: "index.tsx",
-        content: "// Welcome to CodeSync!\n// Start coding together...\n\nfunction App() {\n  return (\n    <div>\n      <h1>Hello World</h1>\n    </div>\n  );\n}\n\nexport default App;",
-        language: "typescript"
-      };
-
-      const { data: newFile, error: insertError } = await supabase
-        .from('files')
-        .insert(initialFile)
-        .select()
-        .single();
-
-      if (!insertError && newFile) {
-        setFiles([{
-          id: newFile.id,
-          name: newFile.name,
-          content: newFile.content,
-          language: newFile.language
-        }]);
-        setActiveFileId(newFile.id);
-      }
-    }
-  };
+  }, [roomId, user, loading, toast, loadFiles, loadMessages]);
 
   const activeFile = files.find(f => f.id === activeFileId);
 
@@ -650,7 +670,7 @@ const Room = () => {
   };
 
   const copyRoomLink = async () => {
-    const roomUrl = `${window.location.origin}/room/${roomId}`;
+    const roomUrl = roomShareUrl;
     try {
       await navigator.clipboard.writeText(roomUrl);
       setLinkCopied(true);
@@ -1191,7 +1211,7 @@ const Room = () => {
             {/* QR Code */}
             <div className="flex justify-center p-4 bg-white rounded-lg">
               <QRCode
-                value={`${window.location.origin}/room/${roomId}`}
+                value={roomShareUrl}
                 size={200}
                 level="H"
               />
@@ -1203,7 +1223,7 @@ const Room = () => {
               <div className="flex gap-2">
                 <Input
                   readOnly
-                  value={`${window.location.origin}/room/${roomId}`}
+                  value={roomShareUrl}
                   className="bg-muted border-border font-mono text-sm"
                   onClick={(e) => e.currentTarget.select()}
                 />
